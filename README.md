@@ -1,13 +1,17 @@
 # Telemetry Logger
 
-A lightweight system telemetry collector that samples CPU, RAM, NVIDIA GPU, network I/O, and top-memory process metrics into PostgreSQL (`pgvector/pgvector:pg17`), and logs GPU high-temperature alerts to `system_events`.
+A lightweight system telemetry collector that samples CPU, RAM, GPU (NVIDIA and AMD dGPU/iGPU), network I/O, and top-memory process metrics into PostgreSQL (`pgvector/pgvector:pg17`), and logs GPU high-temperature alerts to `system_events`.
 
 ## Prerequisites
 
 - **Python 3.10+**
 - **Docker** and **Docker Compose**
-- *(Optional)* NVIDIA GPU with drivers installed for GPU temperature, utilization, and VRAM metrics
-- (Currently only support Nvidia GPUs)
+- *(Optional)* Supported GPU for temperature, utilization, and VRAM metrics:
+  - **NVIDIA (Windows / Linux):** NVIDIA drivers (`nvidia-ml-py`)
+  - **AMD on Linux:** `amdgpu` kernel driver via `sysfs` (works out of the box), or ROCm `amdsmi` if installed
+  - **AMD on Windows:** AMD Adrenalin/Radeon drivers (`atiadlxx.dll` via built-in `ctypes`, works out of the box without extra downloads); optionally supports `LibreHardwareMonitorLib.dll` + `pythonnet` as a fallback via `LHM_DLL_PATH`
+
+> When both a discrete GPU (dGPU) and an integrated GPU (iGPU) are present, `GPU_BACKEND=auto` automatically prioritizes the dGPU and falls back to the iGPU if no dGPU is available.
 ## Quickstart
 
 ### 1. Configure environment variables
@@ -67,3 +71,5 @@ docker compose down
 | `SAMPLE_INTERVAL_SEC` | `10` | Seconds between telemetry samples |
 | `GPU_TEMP_ALERT_C` | `80` | GPU temperature (°C) threshold for logging a `temp_spike` warning |
 | `ALERT_COOLDOWN_SEC` | `300` | Minimum seconds between consecutive GPU temperature alerts |
+| `GPU_BACKEND` | `auto` | GPU selection mode: `auto` (dGPU > iGPU), `nvidia`, `amd`, or `none` |
+| `LHM_DLL_PATH` | *(unset)* | Optional path to `LibreHardwareMonitorLib.dll` for AMD GPUs on Windows |
