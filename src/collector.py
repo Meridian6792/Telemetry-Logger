@@ -1,5 +1,4 @@
 import os
-from random import sample
 import time
 from datetime import datetime, timezone
 
@@ -7,6 +6,11 @@ import psutil
 import psycopg
 from dotenv import load_dotenv
 from psycopg.types.json import Jsonb
+
+try:
+    from src.gpu_monitor import EMPTY_GPU_METRICS, GpuMonitor, create_gpu_monitor
+except ImportError:
+    from gpu_monitor import EMPTY_GPU_METRICS, GpuMonitor, create_gpu_monitor
 
 load_dotenv()
 
@@ -18,30 +22,11 @@ INTERVAL_SEC = int(os.getenv("SAMPLE_INTERVAL_SEC", 10))
 GPU_TEMP_ALERT_C = int(os.getenv("GPU_TEMP_ALERT_C", 80))
 ALERT_COOLDOWN_SEC = int(os.getenv("ALERT_COOLDOWN_SEC", 300))
 
-try:
-    import pynvml
 
-    pynvml.nvmlInit()
-    GPU_HANDLE = pynvml.nvmlDeviceGetHandleByIndex(0)
-except Exception:
-    pynvml = None
-    GPU_HANDLE = None
-
-def read_gpu_metrics() -> dict:
-    if not GPU_HANDLE:
-        return {"temp_c": None, "util_pct": None, "vram_used_mb": None}
-    try:
-        temp = pynvml.nvmlDeviceGetTemperature(GPU_HANDLE, 
-                                               pynvml.NVML_TEMPERATURE_GPU)
-        util = pynvml.nvmlDeviceGetUtilizationRates(GPU_HANDLE).gpu
-        mem = pynvml.nvmlDeviceGetMemoryInfo(GPU_HANDLE)
-        return {
-            "temp_c": int(temp),
-            "util_pct": int(util),
-            "vram_used_mb": int(mem.used // (1024 * 1024))
-        }
-    except Exception:
-        return {"temp_c": None, "util_pct": None, "vram_used_mb": None}
+def read_gpu_metrics(gpu_monitor: GpuMonitor | None) -> dict[str, int | None]:
+    if not gpu_monitor:
+        return dict(EMPTY_GPU_METRICS)
+    return gpu_monitor.read_metrics()
 
 def get_top_process() -> str | None:
     top_name = None
@@ -59,12 +44,14 @@ def get_top_process() -> str | None:
             continue
     return top_name
 
-def collect_sample(prev_net, elapsed: float) -> tuple[dict, object]:
+def collect_sample(
+    prev_net, elapsed: float, gpu_monitor: GpuMonitor | None = None
+) -> tuple[dict, object]:
     curr_net = psutil.net_io_counters()
     down_kbps = int(((curr_net.bytes_recv - prev_net.bytes_recv) * 8) / (elapsed * 1000))
     up_kbps = int(((curr_net.bytes_sent - prev_net.bytes_sent) * 8) / (elapsed * 1000))
 
-    gpu = read_gpu_metrics()
+    gpu = read_gpu_metrics(gpu_monitor)
     sample = {
         "recorded_at": datetime.now(timezone.utc),
         "cpu_pct" : float(psutil.cpu_percent(interval=None)),
@@ -79,7 +66,14 @@ def collect_sample(prev_net, elapsed: float) -> tuple[dict, object]:
     return sample, curr_net
 
 def main() -> None:
-    print(f"Starting collector (interval={INTERVAL_SEC}s, gpu={bool(GPU_HANDLE)})...")
+    gpu_monitor = create_gpu_monitor()
+    if gpu_monitor:
+        gpu_tier = "dGPU" if gpu_monitor.is_discrete else "iGPU"
+        gpu_desc = f"{gpu_monitor.name} [{gpu_monitor.vendor}/{gpu_monitor.backend}, {gpu_tier}]"
+    else:
+        gpu_desc = "disabled/not found"
+
+    print(f"Starting collector (interval={INTERVAL_SEC}s, gpu={gpu_desc})...")
     psutil.cpu_percent(interval=None)  # Initialize CPU percent measurement
     prev_net = psutil.net_io_counters()
     prev_time = time.monotonic()
@@ -92,7 +86,7 @@ def main() -> None:
                 now_mono = time.monotonic()
                 elapsed = max(0.1, now_mono - prev_time)
 
-                sample, prev_net = collect_sample(prev_net, elapsed)
+                sample, prev_net = collect_sample(prev_net, elapsed, gpu_monitor)
                 prev_time = now_mono
 
                 with conn.cursor() as cur:
@@ -150,8 +144,8 @@ def main() -> None:
         except KeyboardInterrupt:
             print("Collector stopped by user.")
         finally:
-            if pynvml:
-                pynvml.nvmlShutdown()
+            if gpu_monitor:
+                gpu_monitor.close()
                 
 if __name__ == "__main__":
     main()
