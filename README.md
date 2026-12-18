@@ -1,36 +1,29 @@
 # Telemetry Logger
 
-A lightweight system telemetry collector that samples CPU, RAM, GPU (NVIDIA and AMD dGPU/iGPU), network I/O, and top-memory process metrics into PostgreSQL (`pgvector/pgvector:pg17`), and logs GPU high-temperature alerts to `system_events`.
+A lightweight system telemetry collector that samples CPU, RAM, GPU (NVIDIA and AMD dGPU/iGPU), network I/O, and top-memory process metrics into an embedded **SQLite** database (WAL mode), logs GPU high-temperature alerts to `system_events`, and includes a terminal dashboard in `tui/`.
 
 ## Prerequisites
 
-- **Python 3.10+**
-- **Docker** and **Docker Compose**
+- **Python 3.10+** (uses the built-in `sqlite3` module—no Docker or external database server required)
+- *(Optional)* **Rust / Cargo** to build and run the terminal dashboard in `tui/` (embeds SQLite via `rusqlite` `bundled`)
 - *(Optional)* Supported GPU for temperature, utilization, and VRAM metrics:
   - **NVIDIA (Windows / Linux):** NVIDIA drivers (`nvidia-ml-py`)
   - **AMD on Linux:** `amdgpu` kernel driver via `sysfs` (works out of the box), or ROCm `amdsmi` if installed
   - **AMD on Windows:** AMD Adrenalin/Radeon drivers (`atiadlxx.dll` via built-in `ctypes`, works out of the box without extra downloads); optionally supports `LibreHardwareMonitorLib.dll` + `pythonnet` as a fallback via `LHM_DLL_PATH`
 
 > When both a discrete GPU (dGPU) and an integrated GPU (iGPU) are present, `GPU_BACKEND=auto` automatically prioritizes the dGPU and falls back to the iGPU if no dGPU is available.
+
 ## Quickstart
 
-### 1. Configure environment variables
+### 1. Configure environment variables (optional)
 
-Copy the example environment file and adjust credentials/thresholds as needed:
+Copy the example environment file and adjust paths/thresholds as needed:
 
 ```bash
 cp .env.example .env
 ```
 
-### 2. Start PostgreSQL
-
-```bash
-docker compose up -d --wait
-```
-
-This starts PostgreSQL 17 with `pgvector` on `127.0.0.1:5432` and initializes the schema from `db/init.sql` (`telemetry_samples`, `system_events`, `daily_digests`, and the `telemetry_reader` role).
-
-### 3. Set up the Python virtual environment
+### 2. Set up the Python virtual environment
 
 **Linux / macOS:**
 
@@ -48,26 +41,28 @@ python -m venv .venv
 pip install -r requirements.txt
 ```
 
-### 4. Run the collector
+### 3. Run the collector
 
 ```bash
 python src/collector.py
 ```
 
-Press `Ctrl+C` to stop the collector. To stop the database container:
+The SQLite database (default `data/telemetry.db`) and tables (`telemetry_samples`, `system_events`) are created automatically on first run. Press `Ctrl+C` to stop the collector.
+
+### 4. Run the TUI dashboard (optional)
 
 ```bash
-docker compose down
+cd tui
+cargo run --release
 ```
+
+Press `c` inside the TUI to start/stop the collector, `r` to refresh immediately, `↑`/`↓` to scroll events, and `q` to quit.
 
 ## Configuration
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `POSTGRES_DB` | `telemetry` | PostgreSQL database name (Docker) |
-| `POSTGRES_USER` | `postgres` | PostgreSQL username (Docker) |
-| `POSTGRES_PASSWORD` | `changeme` | PostgreSQL password (Docker) |
-| `DATABASE_URL` | `postgresql://postgres:changeme@127.0.0.1:5432/telemetry` | Connection string used by `src/collector.py` |
+| `DB_PATH` | `data/telemetry.db` | Path to the local SQLite database file (created automatically) |
 | `SAMPLE_INTERVAL_SEC` | `10` | Seconds between telemetry samples |
 | `GPU_TEMP_ALERT_C` | `80` | GPU temperature (°C) threshold for logging a `temp_spike` warning |
 | `ALERT_COOLDOWN_SEC` | `300` | Minimum seconds between consecutive GPU temperature alerts |

@@ -1,9 +1,7 @@
 psutil>=6.0
-psycopg[binary]>=3.2
 python-dotenv>=1.0
 nvidia-ml-py>=12.560; platform_system == "Windows" or platform_system == "Linux"
 # Optional fallback on Windows if atiadlxx.dll is unavailable (requires LibreHardwareMonitorLib.dll):
 # pythonnet>=3.0; platform_system == "Windows"
 # Optional on Linux with ROCm installed (otherwise Linux sysfs amdgpu is used automatically):
 # amdsmi; platform_system == "Linux"
-

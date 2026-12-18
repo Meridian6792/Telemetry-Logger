@@ -3,3 +3,8 @@
 __pycache__/
 *.pyc
 *.log
+data/
+*.db
+*.db-wal
+*.db-shm
+tui/target/

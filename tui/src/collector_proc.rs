@@ -85,7 +85,7 @@ impl Drop for CollectorProcess {
     }
 }
 
-fn find_repo_root() -> Option<PathBuf> {
+pub(crate) fn find_repo_root() -> Option<PathBuf> {
     let mut dir = std::env::current_dir().ok()?;
     for _ in 0..5 {
         if dir.join("src").join("collector.py").is_file() {

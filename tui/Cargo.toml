@@ -5,8 +5,8 @@ edition = "2021"
 description = "Lightweight ratatui terminal dashboard for Telemetry-Logger"
 
 [dependencies]
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 crossterm = "0.28"
 dotenvy = "0.15"
-postgres = { version = "0.19", features = ["with-chrono-0_4"] }
 ratatui = "0.29"
+rusqlite = { version = "0.32", features = ["bundled"] }
