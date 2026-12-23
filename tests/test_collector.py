@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -7,7 +8,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from src.collector import collect_sample
+from src.collector import (
+    collect_sample,
+    compute_next_tick,
+    load_config,
+    should_emit_temp_alert,
+)
 from src.db import connect_db, format_timestamp, insert_event, insert_sample
 
 
@@ -165,6 +171,110 @@ class TestSqliteStorage(unittest.TestCase):
             self.assertEqual(count, 1)
         finally:
             conn.close()
+
+
+class TestCollectorResilienceAndAlerts(unittest.TestCase):
+    def test_first_temp_alert_fires_even_right_after_boot(self) -> None:
+        # System uptime (monotonic) is 45s while cooldown is 300s
+        self.assertTrue(
+            should_emit_temp_alert(
+                gpu_temp_c=85,
+                threshold_c=80,
+                now_mono=45.0,
+                last_alert_mono=None,
+                cooldown_sec=300,
+            )
+        )
+
+    def test_temp_alert_respects_cooldown_and_threshold(self) -> None:
+        self.assertFalse(
+            should_emit_temp_alert(
+                gpu_temp_c=79,
+                threshold_c=80,
+                now_mono=500.0,
+                last_alert_mono=None,
+                cooldown_sec=300,
+            )
+        )
+        self.assertFalse(
+            should_emit_temp_alert(
+                gpu_temp_c=None,
+                threshold_c=80,
+                now_mono=500.0,
+                last_alert_mono=None,
+                cooldown_sec=300,
+            )
+        )
+        self.assertFalse(
+            should_emit_temp_alert(
+                gpu_temp_c=84,
+                threshold_c=80,
+                now_mono=200.0,
+                last_alert_mono=45.0,
+                cooldown_sec=300,
+            )
+        )
+        self.assertTrue(
+            should_emit_temp_alert(
+                gpu_temp_c=84,
+                threshold_c=80,
+                now_mono=345.0,
+                last_alert_mono=45.0,
+                cooldown_sec=300,
+            )
+        )
+
+    def test_compute_next_tick_prevents_drift_and_resyncs_after_sleep(self) -> None:
+        # Normal execution: slightly past target 20.0 -> next target is 30.0 (no drift)
+        self.assertAlmostEqual(compute_next_tick(20.15, 20.0, 10.0), 30.0)
+        # Fell behind (e.g. host hibernation): resync from current monotonic time
+        self.assertAlmostEqual(compute_next_tick(125.0, 20.0, 10.0), 135.0)
+
+    def test_collect_sample_handles_missing_network_counters(self) -> None:
+        with (
+            patch("src.collector.psutil.net_io_counters", return_value=None),
+            patch("src.collector.psutil.cpu_percent", return_value=10.0),
+            patch(
+                "src.collector.psutil.virtual_memory",
+                return_value=SimpleNamespace(used=4096 * 1024 * 1024),
+            ),
+            patch("src.collector.get_top_process", return_value=None),
+        ):
+            sample, next_net = collect_sample(None, elapsed=10.0, gpu_monitor=None)
+
+        self.assertIsNone(next_net)
+        self.assertIsNone(sample["net_down_kbps"])
+        self.assertIsNone(sample["net_up_kbps"])
+
+    def test_load_config_validates_env_vars(self) -> None:
+        with patch.dict(
+            os.environ,
+            {
+                "DB_PATH": "data/telemetry.db",
+                "SAMPLE_INTERVAL_SEC": "5",
+                "GPU_TEMP_ALERT_C": "85",
+                "ALERT_COOLDOWN_SEC": "60",
+                "LOG_LEVEL": "debug",
+            },
+            clear=False,
+        ):
+            cfg = load_config()
+            self.assertEqual(cfg.interval_sec, 5)
+            self.assertEqual(cfg.gpu_temp_alert_c, 85)
+            self.assertEqual(cfg.alert_cooldown_sec, 60)
+            self.assertEqual(cfg.log_level, "DEBUG")
+
+        with patch.dict(os.environ, {"SAMPLE_INTERVAL_SEC": "0"}, clear=False):
+            with self.assertRaises(ValueError):
+                load_config()
+
+        with patch.dict(os.environ, {"SAMPLE_INTERVAL_SEC": "abc"}, clear=False):
+            with self.assertRaises(ValueError):
+                load_config()
+
+        with patch.dict(os.environ, {"LOG_LEVEL": "VERBOSE"}, clear=False):
+            with self.assertRaises(ValueError):
+                load_config()
 
 
 if __name__ == "__main__":
