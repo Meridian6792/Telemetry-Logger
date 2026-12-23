@@ -1,33 +1,30 @@
-import sys
+import ctypes
+import platform
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
-from src import gpu_monitor as gm  # noqa: E402
+from src.gpu import amd_adl, amd_sysfs, base, lhm, nvml, selector
 
 
 class TestClassification(unittest.TestCase):
     def test_explicit_flag_takes_precedence(self) -> None:
-        self.assertTrue(gm.classify_gpu_is_discrete("AMD Radeon(TM) Graphics", 512, True))
-        self.assertFalse(gm.classify_gpu_is_discrete("AMD Radeon RX 7900 XTX", 24576, False))
+        self.assertTrue(base.classify_gpu_is_discrete("AMD Radeon(TM) Graphics", 512, True))
+        self.assertFalse(base.classify_gpu_is_discrete("AMD Radeon RX 7900 XTX", 24576, False))
 
     def test_name_heuristics(self) -> None:
-        self.assertFalse(gm.classify_gpu_is_discrete("AMD Radeon(TM) Graphics", 4096))
-        self.assertFalse(gm.classify_gpu_is_discrete("AMD Radeon 780M Graphics", 4096))
-        self.assertFalse(gm.classify_gpu_is_discrete("AMD Radeon Vega 8", 2048))
-        self.assertTrue(gm.classify_gpu_is_discrete("AMD Radeon RX 7800 XT", 16384))
-        self.assertTrue(gm.classify_gpu_is_discrete("AMD Radeon RX 6500 XT", 4096))
-        self.assertTrue(gm.classify_gpu_is_discrete("NVIDIA GeForce RTX 4070", 12288))
+        self.assertFalse(base.classify_gpu_is_discrete("AMD Radeon(TM) Graphics", 4096))
+        self.assertFalse(base.classify_gpu_is_discrete("AMD Radeon 780M Graphics", 4096))
+        self.assertFalse(base.classify_gpu_is_discrete("AMD Radeon Vega 8", 2048))
+        self.assertTrue(base.classify_gpu_is_discrete("AMD Radeon RX 7800 XT", 16384))
+        self.assertTrue(base.classify_gpu_is_discrete("AMD Radeon RX 6500 XT", 4096))
+        self.assertTrue(base.classify_gpu_is_discrete("NVIDIA GeForce RTX 4070", 12288))
 
     def test_vram_fallback_when_name_unknown(self) -> None:
-        self.assertFalse(gm.classify_gpu_is_discrete("AMD GPU (0000:c4:00.0)", 512))
-        self.assertTrue(gm.classify_gpu_is_discrete("AMD GPU (0000:03:00.0)", 8192))
+        self.assertFalse(base.classify_gpu_is_discrete("AMD GPU (0000:c4:00.0)", 512))
+        self.assertTrue(base.classify_gpu_is_discrete("AMD GPU (0000:03:00.0)", 8192))
 
 
 class TestPrioritySelection(unittest.TestCase):
@@ -40,7 +37,7 @@ class TestPrioritySelection(unittest.TestCase):
         vram_total_mb: int,
         backend_rank: int,
         tracker: list[str],
-    ) -> gm._Candidate:
+    ) -> base._Candidate:
         class DummyMonitor:
             def __init__(self) -> None:
                 self.name = name
@@ -54,7 +51,7 @@ class TestPrioritySelection(unittest.TestCase):
             def close(self) -> None:
                 tracker.append(f"close:{backend}:{name}")
 
-        return gm._Candidate(
+        return base._Candidate(
             vendor=vendor,
             backend=backend,
             name=name,
@@ -70,13 +67,13 @@ class TestPrioritySelection(unittest.TestCase):
         dgpu = self._cand("amd", "sysfs", "AMD Radeon RX 7700S", True, 8192, 20, closed)
 
         with (
-            patch.object(gm, "_discover_nvml", return_value=([], None)),
-            patch.object(gm, "_discover_amdsmi", return_value=([], None)),
-            patch.object(gm, "_discover_amd_adl", return_value=([], None)),
-            patch.object(gm, "_discover_amd_sysfs", return_value=[igpu, dgpu]),
-            patch.object(gm, "_discover_lhm", return_value=([], None)),
+            patch.object(selector, "_discover_nvml", return_value=([], None)),
+            patch.object(selector, "_discover_amdsmi", return_value=([], None)),
+            patch.object(selector, "_discover_amd_adl", return_value=([], None)),
+            patch.object(selector, "_discover_amd_sysfs", return_value=[igpu, dgpu]),
+            patch.object(selector, "_discover_lhm", return_value=([], None)),
         ):
-            mon = gm.create_gpu_monitor("auto")
+            mon = selector.create_gpu_monitor("auto")
 
         self.assertIsNotNone(mon)
         assert mon is not None
@@ -88,13 +85,17 @@ class TestPrioritySelection(unittest.TestCase):
         igpu = self._cand("amd", "lhm", "AMD Radeon(TM) Graphics", False, 512, 10, closed)
 
         with (
-            patch.object(gm, "_discover_nvml", return_value=([], None)),
-            patch.object(gm, "_discover_amdsmi", return_value=([], None)),
-            patch.object(gm, "_discover_amd_adl", return_value=([], None)),
-            patch.object(gm, "_discover_amd_sysfs", return_value=[]),
-            patch.object(gm, "_discover_lhm", return_value=([igpu], lambda: closed.append("cleanup:lhm"))),
+            patch.object(selector, "_discover_nvml", return_value=([], None)),
+            patch.object(selector, "_discover_amdsmi", return_value=([], None)),
+            patch.object(selector, "_discover_amd_adl", return_value=([], None)),
+            patch.object(selector, "_discover_amd_sysfs", return_value=[]),
+            patch.object(
+                selector,
+                "_discover_lhm",
+                return_value=([igpu], lambda: closed.append("cleanup:lhm")),
+            ),
         ):
-            mon = gm.create_gpu_monitor("auto")
+            mon = selector.create_gpu_monitor("auto")
 
         self.assertIsNotNone(mon)
         assert mon is not None
@@ -110,13 +111,21 @@ class TestPrioritySelection(unittest.TestCase):
         amd_igpu = self._cand("amd", "lhm", "AMD Radeon 780M", False, 512, 10, closed)
 
         with (
-            patch.object(gm, "_discover_nvml", return_value=([nv], lambda: closed.append("cleanup:nvml"))),
-            patch.object(gm, "_discover_amdsmi", return_value=([], None)),
-            patch.object(gm, "_discover_amd_adl", return_value=([], None)),
-            patch.object(gm, "_discover_amd_sysfs", return_value=[]),
-            patch.object(gm, "_discover_lhm", return_value=([amd_igpu], lambda: closed.append("cleanup:lhm"))),
+            patch.object(
+                selector,
+                "_discover_nvml",
+                return_value=([nv], lambda: closed.append("cleanup:nvml")),
+            ),
+            patch.object(selector, "_discover_amdsmi", return_value=([], None)),
+            patch.object(selector, "_discover_amd_adl", return_value=([], None)),
+            patch.object(selector, "_discover_amd_sysfs", return_value=[]),
+            patch.object(
+                selector,
+                "_discover_lhm",
+                return_value=([amd_igpu], lambda: closed.append("cleanup:lhm")),
+            ),
         ):
-            mon = gm.create_gpu_monitor("auto")
+            mon = selector.create_gpu_monitor("auto")
 
         self.assertIsNotNone(mon)
         assert mon is not None
@@ -125,7 +134,54 @@ class TestPrioritySelection(unittest.TestCase):
         self.assertNotIn("cleanup:nvml", closed)
 
     def test_none_mode_disables_gpu(self) -> None:
-        self.assertIsNone(gm.create_gpu_monitor("none"))
+        self.assertIsNone(selector.create_gpu_monitor("none"))
+
+    def test_unknown_backend_logs_warning_and_returns_none(self) -> None:
+        with self.assertLogs(selector.logger.name, level="WARNING") as logs:
+            mon = selector.create_gpu_monitor("nvida")
+        self.assertIsNone(mon)
+        self.assertTrue(any("Unknown GPU_BACKEND" in msg for msg in logs.output))
+
+    def test_intel_backend_selects_intel_lhm_candidate(self) -> None:
+        closed: list[str] = []
+        amd = self._cand("amd", "lhm", "AMD Radeon RX 7800 XT", True, 16384, 10, closed)
+        intel = self._cand("intel", "lhm", "Intel Arc A770", True, 16384, 10, closed)
+
+        with patch.object(
+            selector,
+            "_discover_lhm",
+            return_value=([amd, intel], lambda: closed.append("cleanup:lhm")),
+        ):
+            mon = selector.create_gpu_monitor("intel")
+
+        self.assertIsNotNone(mon)
+        assert mon is not None
+        self.assertEqual(mon.vendor, "intel")
+        self.assertEqual(mon.name, "Intel Arc A770")
+
+
+class TestNvmlBackend(unittest.TestCase):
+    def test_nvml_isolates_per_metric_errors(self) -> None:
+        class PartialPynvml:
+            NVML_TEMPERATURE_GPU = 0
+
+            def nvmlDeviceGetTemperature(self, _handle, _sensor):
+                return 68
+
+            def nvmlDeviceGetUtilizationRates(self, _handle):
+                raise RuntimeError("NVMLError_NotSupported")
+
+            def nvmlDeviceGetMemoryInfo(self, _handle):
+                return SimpleNamespace(used=4096 * 1024 * 1024)
+
+            def nvmlShutdown(self):
+                pass
+
+        mon = nvml.NvmlGpuMonitor(PartialPynvml(), handle="h0", name="RTX 4070", is_discrete=True)
+        self.assertEqual(
+            mon.read_metrics(),
+            {"temp_c": 68, "util_pct": None, "vram_used_mb": 4096},
+        )
 
 
 class TestSysfsReader(unittest.TestCase):
@@ -141,10 +197,10 @@ class TestSysfsReader(unittest.TestCase):
             (hwmon / "temp1_label").write_text("edge\n", encoding="utf-8")
             (hwmon / "temp1_input").write_text("61500\n", encoding="utf-8")
 
-            is_disc = gm._linux_sysfs_is_discrete(dev, "AMD GPU", 2048, {})
+            is_disc = amd_sysfs._linux_sysfs_is_discrete(dev, "AMD GPU", 2048, {})
             self.assertFalse(is_disc)
 
-            mon = gm.AmdSysfsGpuMonitor(dev, "AMD GPU", is_disc)
+            mon = amd_sysfs.AmdSysfsGpuMonitor(dev, "AMD GPU", is_disc)
             self.assertEqual(
                 mon.read_metrics(),
                 {"temp_c": 61, "util_pct": 42, "vram_used_mb": 512},
@@ -161,38 +217,51 @@ class TestLhmSensorExtraction(unittest.TestCase):
                 SimpleNamespace(SensorType="Data", Name="GPU Memory Used", Value=3.5),
             ]
         )
-        metrics = gm._extract_lhm_metrics(hw)
+        metrics = lhm._extract_lhm_metrics(hw)
         self.assertEqual(metrics, {"temp_c": 68, "util_pct": 88, "vram_used_mb": 3584})
+
+    def test_extracts_sensors_from_subhardware(self) -> None:
+        sub = SimpleNamespace(
+            Sensors=[
+                SimpleNamespace(SensorType="Temperature", Name="GPU Core", Value=71.2),
+                SimpleNamespace(SensorType="SmallData", Name="GPU Memory Used", Value=2048.0),
+            ],
+            SubHardware=[],
+        )
+        hw = SimpleNamespace(
+            Sensors=[SimpleNamespace(SensorType="Load", Name="GPU Core", Value=55.0)],
+            SubHardware=[sub],
+        )
+        metrics = lhm._extract_lhm_metrics(hw)
+        self.assertEqual(metrics, {"temp_c": 71, "util_pct": 55, "vram_used_mb": 2048})
 
 
 class TestAdlBackend(unittest.TestCase):
     def test_adl_monitor_reads_pmlog_and_vram(self) -> None:
-        import ctypes
-
-        _, ADLPMLogDataOutput, _ = gm._make_adl_structures()
+        _, ADLPMLogDataOutput, _ = amd_adl._make_adl_structures()
         destroyed: list[int] = []
 
         class FakeAdl:
             def ADL2_New_QueryPMLogData_Get(self, _ctx, _idx, out_ptr):
                 out = ctypes.cast(out_ptr, ctypes.POINTER(ADLPMLogDataOutput)).contents
-                out.sensors[gm._ADL_PMLOG_TEMPERATURE_EDGE].supported = 1
-                out.sensors[gm._ADL_PMLOG_TEMPERATURE_EDGE].value = 59
-                out.sensors[gm._ADL_PMLOG_INFO_ACTIVITY_GFX].supported = 1
-                out.sensors[gm._ADL_PMLOG_INFO_ACTIVITY_GFX].value = 73
-                return gm._ADL_OK
+                out.sensors[amd_adl._ADL_PMLOG_TEMPERATURE_EDGE].supported = 1
+                out.sensors[amd_adl._ADL_PMLOG_TEMPERATURE_EDGE].value = 59
+                out.sensors[amd_adl._ADL_PMLOG_INFO_ACTIVITY_GFX].supported = 1
+                out.sensors[amd_adl._ADL_PMLOG_INFO_ACTIVITY_GFX].value = 73
+                return amd_adl._ADL_OK
 
             def ADL2_Adapter_VRAMUsage_Get(self, _ctx, _idx, vram_ptr):
                 ctypes.cast(vram_ptr, ctypes.POINTER(ctypes.c_int)).contents.value = 1536
-                return gm._ADL_OK
+                return amd_adl._ADL_OK
 
             def ADL2_Adapter_DedicatedVRAMUsage_Get(self, _ctx, _idx, vram_ptr):
                 return -1
 
             def ADL2_Main_Control_Destroy(self, ctx):
                 destroyed.append(ctx)
-                return gm._ADL_OK
+                return amd_adl._ADL_OK
 
-        mon = gm.AmdAdlGpuMonitor(
+        mon = amd_adl.AmdAdlGpuMonitor(
             FakeAdl(),
             context=123,
             adapter_index=0,
@@ -208,9 +277,7 @@ class TestAdlBackend(unittest.TestCase):
         self.assertEqual(destroyed, [123])
 
     def test_adl_monitor_falls_back_to_dedicated_vram_usage(self) -> None:
-        import ctypes
-
-        _, ADLPMLogDataOutput, _ = gm._make_adl_structures()
+        _, ADLPMLogDataOutput, _ = amd_adl._make_adl_structures()
 
         class FakeAdlFallback:
             def ADL2_Adapter_VRAMUsage_Get(self, _ctx, _idx, _vram_ptr):
@@ -218,9 +285,9 @@ class TestAdlBackend(unittest.TestCase):
 
             def ADL2_Adapter_DedicatedVRAMUsage_Get(self, _ctx, _idx, vram_ptr):
                 ctypes.cast(vram_ptr, ctypes.POINTER(ctypes.c_int)).contents.value = 2048
-                return gm._ADL_OK
+                return amd_adl._ADL_OK
 
-        mon = gm.AmdAdlGpuMonitor(
+        mon = amd_adl.AmdAdlGpuMonitor(
             FakeAdlFallback(),
             context=1,
             adapter_index=0,
@@ -234,12 +301,13 @@ class TestAdlBackend(unittest.TestCase):
         )
 
     def test_amd_vendor_ids_include_decimal_and_hex(self) -> None:
-        self.assertIn(1002, gm._AMD_VENDOR_IDS)
-        self.assertIn(0x1002, gm._AMD_VENDOR_IDS)
+        self.assertIn(1002, amd_adl._AMD_VENDOR_IDS)
+        self.assertIn(0x1002, amd_adl._AMD_VENDOR_IDS)
 
+    @unittest.skipUnless(platform.system() == "Windows", "Windows-only WINFUNCTYPE callback")
     def test_adl_malloc_callback_is_cached(self) -> None:
-        cb1 = gm._get_adl_malloc_callback()
-        cb2 = gm._get_adl_malloc_callback()
+        cb1 = amd_adl._get_adl_malloc_callback()
+        cb2 = amd_adl._get_adl_malloc_callback()
         self.assertIs(cb1, cb2)
         ptr = cb1(64)
         self.assertTrue(ptr)

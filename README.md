@@ -66,5 +66,5 @@ Press `c` inside the TUI to start/stop the collector, `r` to refresh immediately
 | `SAMPLE_INTERVAL_SEC` | `10` | Seconds between telemetry samples |
 | `GPU_TEMP_ALERT_C` | `80` | GPU temperature (°C) threshold for logging a `temp_spike` warning |
 | `ALERT_COOLDOWN_SEC` | `300` | Minimum seconds between consecutive GPU temperature alerts |
-| `GPU_BACKEND` | `auto` | GPU selection mode: `auto` (dGPU > iGPU), `nvidia`, `amd`, or `none` |
+| `GPU_BACKEND` | `auto` | GPU selection mode: `auto` (dGPU > iGPU), `nvidia`, `amd`, `intel`, or `none` |
 | `LHM_DLL_PATH` | *(unset)* | Optional path to `LibreHardwareMonitorLib.dll` for AMD GPUs on Windows |
