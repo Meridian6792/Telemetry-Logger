@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -8,7 +9,16 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from src.collector import collect_sample
-from src.db import connect_db, format_timestamp, insert_event, insert_sample
+from src.db import (
+    CURRENT_SCHEMA_VERSION,
+    connect_db,
+    find_repo_root,
+    format_timestamp,
+    insert_event,
+    insert_sample,
+    prune_old_records,
+    resolve_db_path,
+)
 
 
 class TestSqliteStorage(unittest.TestCase):
@@ -163,6 +173,76 @@ class TestSqliteStorage(unittest.TestCase):
             insert_sample(conn, sample)
             count = conn.execute("SELECT COUNT(*) FROM telemetry_samples").fetchone()[0]
             self.assertEqual(count, 1)
+        finally:
+            conn.close()
+
+    def test_relative_db_path_resolves_against_repo_root_regardless_of_cwd(self) -> None:
+        original_cwd = os.getcwd()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            try:
+                os.chdir(tmpdir)
+                resolved = resolve_db_path("data/telemetry.db")
+                self.assertEqual(resolved, find_repo_root() / "data" / "telemetry.db")
+                self.assertEqual(resolve_db_path(":memory:"), ":memory:")
+                abs_target = Path(tmpdir) / "custom.db"
+                self.assertEqual(resolve_db_path(abs_target), abs_target)
+            finally:
+                os.chdir(original_cwd)
+
+    def test_schema_version_and_migration_from_unversioned_db(self) -> None:
+        conn = connect_db(":memory:")
+        try:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            self.assertEqual(version, CURRENT_SCHEMA_VERSION)
+            indexes = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index'"
+                ).fetchall()
+            }
+            self.assertIn("idx_system_events_type_occurred", indexes)
+        finally:
+            conn.close()
+
+    def test_prune_old_records_respects_retention_days(self) -> None:
+        conn = connect_db(":memory:")
+        try:
+            now = datetime(2026, 12, 23, 12, 0, 0, tzinfo=timezone.utc)
+            old_ts = now - timedelta(days=45)
+            recent_ts = now - timedelta(days=5)
+
+            for ts in (old_ts, recent_ts):
+                insert_sample(
+                    conn,
+                    {
+                        "recorded_at": ts,
+                        "cpu_pct": 10.0,
+                        "ram_used_mb": 2048,
+                    },
+                )
+                insert_event(
+                    conn,
+                    event_type="temp_spike",
+                    severity="warning",
+                    message="hot",
+                    occurred_at=ts,
+                )
+
+            # Disabled pruning when retention_days <= 0
+            self.assertEqual(prune_old_records(conn, 0, now=now), (0, 0))
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM telemetry_samples").fetchone()[0], 2
+            )
+
+            # Active pruning removes rows older than 30 days
+            samples_del, events_del = prune_old_records(conn, 30, now=now)
+            self.assertEqual((samples_del, events_del), (1, 1))
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM telemetry_samples").fetchone()[0], 1
+            )
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM system_events").fetchone()[0], 1
+            )
         finally:
             conn.close()
 

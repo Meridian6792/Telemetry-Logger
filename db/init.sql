@@ -26,3 +26,6 @@ CREATE TABLE IF NOT EXISTS system_events (
 
 CREATE INDEX IF NOT EXISTS idx_system_events_occurred_at
     ON system_events (occurred_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_system_events_type_occurred
+    ON system_events (event_type, occurred_at DESC);

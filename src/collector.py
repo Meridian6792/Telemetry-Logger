@@ -6,10 +6,10 @@ import psutil
 from dotenv import load_dotenv
 
 try:
-    from src.db import DEFAULT_DB_PATH, connect_db, insert_event, insert_sample
+    from src.db import DEFAULT_DB_PATH, connect_db, insert_event, insert_sample, prune_old_records
     from src.gpu_monitor import EMPTY_GPU_METRICS, GpuMonitor, create_gpu_monitor
 except ImportError:
-    from db import DEFAULT_DB_PATH, connect_db, insert_event, insert_sample
+    from db import DEFAULT_DB_PATH, connect_db, insert_event, insert_sample, prune_old_records
     from gpu_monitor import EMPTY_GPU_METRICS, GpuMonitor, create_gpu_monitor
 
 load_dotenv()
@@ -18,6 +18,8 @@ DB_PATH = os.getenv("DB_PATH", DEFAULT_DB_PATH)
 INTERVAL_SEC = int(os.getenv("SAMPLE_INTERVAL_SEC", 10))
 GPU_TEMP_ALERT_C = int(os.getenv("GPU_TEMP_ALERT_C", 80))
 ALERT_COOLDOWN_SEC = int(os.getenv("ALERT_COOLDOWN_SEC", 300))
+RETENTION_DAYS = int(os.getenv("RETENTION_DAYS", 30))
+PRUNE_INTERVAL_SEC = 3600
 
 
 def read_gpu_metrics(gpu_monitor: GpuMonitor | None) -> dict[str, int | None]:
@@ -80,6 +82,14 @@ def main() -> None:
     last_temp_alert = 0.0
 
     conn = connect_db(DB_PATH)
+    last_prune = time.monotonic()
+    if RETENTION_DAYS > 0:
+        deleted_samples, deleted_events = prune_old_records(conn, RETENTION_DAYS)
+        if deleted_samples or deleted_events:
+            print(
+                f"Pruned {deleted_samples} sample(s) and {deleted_events} event(s) "
+                f"older than {RETENTION_DAYS} day(s)."
+            )
     try:
         while True:
             time.sleep(INTERVAL_SEC)
@@ -90,6 +100,10 @@ def main() -> None:
             prev_time = now_mono
 
             insert_sample(conn, sample)
+
+            if RETENTION_DAYS > 0 and (now_mono - last_prune) >= PRUNE_INTERVAL_SEC:
+                prune_old_records(conn, RETENTION_DAYS)
+                last_prune = now_mono
 
             # Log high-temperature event with cooldown
             gpu_temp = sample["gpu_temp_c"]

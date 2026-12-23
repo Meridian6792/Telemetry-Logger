@@ -8,40 +8,8 @@ use rusqlite::{params, Connection};
 use crate::collector_proc::find_repo_root;
 
 const DEFAULT_DB_PATH: &str = "data/telemetry.db";
-
-const SCHEMA_SQL: &str = "
-PRAGMA journal_mode=WAL;
-PRAGMA synchronous=NORMAL;
-
-CREATE TABLE IF NOT EXISTS telemetry_samples (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    recorded_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    cpu_pct         REAL NOT NULL,
-    ram_used_mb     INTEGER NOT NULL,
-    gpu_temp_c      INTEGER,
-    gpu_util_pct    INTEGER,
-    vram_used_mb    INTEGER,
-    net_down_kbps   INTEGER,
-    net_up_kbps     INTEGER,
-    top_process     TEXT,
-    extra           TEXT
-);
-
-CREATE INDEX IF NOT EXISTS idx_telemetry_recorded_at
-    ON telemetry_samples (recorded_at DESC);
-
-CREATE TABLE IF NOT EXISTS system_events (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    occurred_at     TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
-    event_type      TEXT NOT NULL,
-    severity        TEXT NOT NULL CHECK (severity IN ('info', 'warning', 'critical')),
-    message         TEXT,
-    context         TEXT
-);
-
-CREATE INDEX IF NOT EXISTS idx_system_events_occurred_at
-    ON system_events (occurred_at DESC);
-";
+const CURRENT_SCHEMA_VERSION: i32 = 1;
+const SCHEMA_SQL: &str = include_str!("../../db/init.sql");
 
 #[derive(Clone, Debug)]
 pub struct TelemetrySample {
@@ -142,7 +110,17 @@ impl DbClient {
         let conn = Connection::open(path).map_err(|e| e.to_string())?;
         conn.busy_timeout(Duration::from_millis(5000))
             .map_err(|e| e.to_string())?;
-        conn.execute_batch(SCHEMA_SQL).map_err(|e| e.to_string())?;
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")
+            .map_err(|e| e.to_string())?;
+
+        let user_version: i32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|e| e.to_string())?;
+        if user_version < CURRENT_SCHEMA_VERSION {
+            conn.execute_batch(SCHEMA_SQL).map_err(|e| e.to_string())?;
+            conn.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"))
+                .map_err(|e| e.to_string())?;
+        }
         Ok(conn)
     }
 
@@ -151,7 +129,7 @@ impl DbClient {
         sample_limit: i64,
         event_limit: i64,
     ) -> Result<(Vec<TelemetrySample>, Vec<SystemEvent>), rusqlite::Error> {
-        let mut sample_stmt = conn.prepare(
+        let mut sample_stmt = conn.prepare_cached(
             "SELECT recorded_at, cpu_pct, ram_used_mb, gpu_temp_c, gpu_util_pct, \
                     vram_used_mb, net_down_kbps, net_up_kbps, top_process \
              FROM telemetry_samples \
@@ -179,7 +157,7 @@ impl DbClient {
         // Reverse so samples are chronological (oldest -> newest) for sparklines
         samples.reverse();
 
-        let mut event_stmt = conn.prepare(
+        let mut event_stmt = conn.prepare_cached(
             "SELECT occurred_at, event_type, severity, message \
              FROM system_events \
              ORDER BY occurred_at DESC \
