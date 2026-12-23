@@ -1,0 +1,34 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "telemetry-logger"
+version = "0.1.0"
+description = "Lightweight cross-platform system and GPU telemetry collector backed by SQLite"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "psutil>=6.0",
+    "python-dotenv>=1.0",
+    "nvidia-ml-py>=12.560; platform_system == 'Windows' or platform_system == 'Linux'",
+]
+
+[project.optional-dependencies]
+lhm = ["pythonnet>=3.0; platform_system == 'Windows'"]
+rocm = ["amdsmi; platform_system == 'Linux'"]
+dev = ["ruff>=0.6"]
+
+[project.scripts]
+telemetry-collector = "src.collector:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src", "src.*"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "W"]

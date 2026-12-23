@@ -1,16 +1,19 @@
 import os
+import sys
 import time
 from datetime import datetime, timezone
+from pathlib import Path
 
 import psutil
 from dotenv import load_dotenv
 
-try:
-    from src.db import DEFAULT_DB_PATH, connect_db, insert_event, insert_sample
-    from src.gpu_monitor import EMPTY_GPU_METRICS, GpuMonitor, create_gpu_monitor
-except ImportError:
-    from db import DEFAULT_DB_PATH, connect_db, insert_event, insert_sample
-    from gpu_monitor import EMPTY_GPU_METRICS, GpuMonitor, create_gpu_monitor
+if __package__ in (None, ""):
+    _repo_root = str(Path(__file__).resolve().parent.parent)
+    if _repo_root not in sys.path:
+        sys.path.insert(0, _repo_root)
+
+from src.db import DEFAULT_DB_PATH, connect_db, insert_event, insert_sample
+from src.gpu import EMPTY_GPU_METRICS, GpuMonitor, create_gpu_monitor
 
 load_dotenv()
 
