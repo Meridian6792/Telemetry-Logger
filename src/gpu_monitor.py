@@ -8,6 +8,7 @@ Priority order in 'auto' mode:
 
 from __future__ import annotations
 
+import logging
 import os
 import platform
 import re
@@ -15,6 +16,8 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Protocol
+
+logger = logging.getLogger(__name__)
 
 EMPTY_GPU_METRICS: dict[str, int | None] = {
     "temp_c": None,
@@ -127,14 +130,15 @@ class NvmlGpuMonitor:
                 "util_pct": int(util),
                 "vram_used_mb": int(mem.used // (1024 * 1024)),
             }
-        except Exception:
+        except Exception as exc:
+            logger.debug("NVML metric read failed for %s: %s", self.name, exc)
             return dict(EMPTY_GPU_METRICS)
 
     def close(self) -> None:
         try:
             self._pynvml.nvmlShutdown()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("NVML shutdown failed: %s", exc)
 
 
 def _discover_nvml() -> tuple[list[_Candidate], Callable[[], None] | None]:
@@ -142,7 +146,8 @@ def _discover_nvml() -> tuple[list[_Candidate], Callable[[], None] | None]:
         import pynvml
 
         pynvml.nvmlInit()
-    except Exception:
+    except Exception as exc:
+        logger.debug("NVML backend unavailable: %s", exc)
         return [], None
 
     candidates: list[_Candidate] = []
@@ -170,7 +175,8 @@ def _discover_nvml() -> tuple[list[_Candidate], Callable[[], None] | None]:
                     ),
                 )
             )
-    except Exception:
+    except Exception as exc:
+        logger.debug("NVML device enumeration failed: %s", exc)
         try:
             pynvml.nvmlShutdown()
         except Exception:
@@ -394,24 +400,24 @@ class AmdSmiGpuMonitor:
             if temp is not None:
                 temp_val = int(temp)
                 temp_c = temp_val // 1000 if temp_val > 200 else temp_val
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("amdsmi temp read failed for %s: %s", self.name, exc)
 
         try:
             activity = self._amdsmi.amdsmi_get_gpu_activity(self._handle)
             gfx = activity.get("gfx_activity")
             if gfx is not None:
                 util_pct = int(gfx)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("amdsmi activity read failed for %s: %s", self.name, exc)
 
         try:
             vram = self._amdsmi.amdsmi_get_gpu_vram_usage(self._handle)
             used = vram.get("vram_used")
             if used is not None:
                 vram_used_mb = int(used)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("amdsmi VRAM read failed for %s: %s", self.name, exc)
 
         return {
             "temp_c": temp_c,
@@ -434,7 +440,8 @@ def _discover_amdsmi() -> tuple[list[_Candidate], Callable[[], None] | None]:
         import amdsmi
 
         amdsmi.amdsmi_init()
-    except Exception:
+    except Exception as exc:
+        logger.debug("amdsmi backend unavailable: %s", exc)
         return [], None
 
     kfd_apu_map = _load_kfd_apu_map()
@@ -649,8 +656,8 @@ class AmdAdlGpuMonitor:
                     gfx = pm_out.sensors[_ADL_PMLOG_INFO_ACTIVITY_GFX]
                     if gfx.supported:
                         util_pct = int(gfx.value)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("ADL2 PMLog read failed for %s: %s", self.name, exc)
 
         for fn_name in ("ADL2_Adapter_VRAMUsage_Get", "ADL2_Adapter_DedicatedVRAMUsage_Get"):
             if hasattr(self._adl, fn_name):
@@ -664,8 +671,8 @@ class AmdAdlGpuMonitor:
                     ):
                         vram_used_mb = int(vram_mb.value)
                         break
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("ADL2 %s failed for %s: %s", fn_name, self.name, exc)
 
         return {
             "temp_c": temp_c,
@@ -690,7 +697,8 @@ def _discover_amd_adl() -> tuple[list[_Candidate], Callable[[], None] | None]:
 
     try:
         adl = ctypes.WinDLL("atiadlxx.dll")
-    except OSError:
+    except OSError as exc:
+        logger.debug("ADL2 backend unavailable (atiadlxx.dll not found): %s", exc)
         return [], None
 
     AdapterInfo, ADLPMLogDataOutput, ADLMemoryInfo = _make_adl_structures()
@@ -934,7 +942,8 @@ class LhmGpuMonitor:
         try:
             self._hardware.Update()
             return _extract_lhm_metrics(self._hardware)
-        except Exception:
+        except Exception as exc:
+            logger.debug("LHM metric update failed for %s: %s", self.name, exc)
             return dict(EMPTY_GPU_METRICS)
 
     def close(self) -> None:
@@ -960,14 +969,16 @@ def _discover_lhm() -> tuple[list[_Candidate], Callable[[], None] | None]:
             sys.path.insert(0, dll_dir)
         clr.AddReference(dll_path.stem)
         from LibreHardwareMonitor.Hardware import Computer
-    except Exception:
+    except Exception as exc:
+        logger.debug("LibreHardwareMonitor backend unavailable: %s", exc)
         return [], None
 
     computer = Computer()
     computer.IsGpuEnabled = True
     try:
         computer.Open()
-    except Exception:
+    except Exception as exc:
+        logger.debug("LibreHardwareMonitor Computer.Open() failed: %s", exc)
         return [], None
 
     candidates: list[_Candidate] = []
@@ -1098,6 +1109,15 @@ def create_gpu_monitor(preferred_backend: str | None = None) -> GpuMonitor | Non
     )
 
     winner = candidates[0]
+    logger.debug(
+        "Selected GPU %s (%s/%s, discrete=%s, vram=%dMB) out of %d candidate(s)",
+        winner.name,
+        winner.vendor,
+        winner.backend,
+        winner.is_discrete,
+        winner.vram_total_mb,
+        len(candidates),
+    )
     for backend_name, cleanup_fn in cleanups.items():
         if backend_name != winner.backend:
             cleanup_fn()
