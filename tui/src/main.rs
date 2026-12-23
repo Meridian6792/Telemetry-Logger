@@ -22,12 +22,12 @@ fn main() -> io::Result<()> {
     dotenvy::dotenv().ok();
 
     let mut db = DbClient::from_env();
-    let mut collector = CollectorProcess::new();
+    let mut collector = CollectorProcess::new(Some(db.db_path()));
 
     let mut data = db.fetch(SAMPLE_HISTORY_LIMIT, EVENT_HISTORY_LIMIT);
     let mut state = UiState {
         events_state: TableState::default(),
-        collector_pid: collector.pid(),
+        collector_status: collector.status(),
         collector_error: collector.last_error.clone(),
         last_refresh_label: Local::now().format("%H:%M:%S").to_string(),
     };
@@ -55,7 +55,7 @@ fn run_loop(
 
     loop {
         if dirty {
-            state.collector_pid = collector.pid();
+            state.collector_status = collector.status();
             state.collector_error = collector.last_error.clone();
             terminal.draw(|frame| ui::render(frame, data, state))?;
             dirty = false;

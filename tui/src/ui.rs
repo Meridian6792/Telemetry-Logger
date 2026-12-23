@@ -7,11 +7,12 @@ use ratatui::{
     Frame,
 };
 
+use crate::collector_proc::CollectorStatus;
 use crate::db::{DashboardData, TelemetrySample};
 
 pub struct UiState {
     pub events_state: TableState,
-    pub collector_pid: Option<u32>,
+    pub collector_status: CollectorStatus,
     pub collector_error: Option<String>,
     pub last_refresh_label: String,
 }
@@ -38,12 +39,16 @@ fn render_header(frame: &mut Frame, area: Rect, data: &DashboardData, state: &Ui
         Span::styled(" DB: Disconnected ", Style::default().fg(Color::White).bg(Color::Red).add_modifier(Modifier::BOLD))
     };
 
-    let collector_span = match state.collector_pid {
-        Some(pid) => Span::styled(
+    let collector_span = match state.collector_status {
+        CollectorStatus::Managed(pid) => Span::styled(
             format!(" Collector: Running (PID {pid}) "),
             Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD),
         ),
-        None => Span::styled(
+        CollectorStatus::External(pid) => Span::styled(
+            format!(" Collector: External (PID {pid}) "),
+            Style::default().fg(Color::Black).bg(Color::Blue).add_modifier(Modifier::BOLD),
+        ),
+        CollectorStatus::Stopped => Span::styled(
             " Collector: Stopped ",
             Style::default().fg(Color::Black).bg(Color::DarkGray),
         ),
