@@ -86,8 +86,23 @@ impl Drop for CollectorProcess {
 }
 
 pub(crate) fn find_repo_root() -> Option<PathBuf> {
-    let mut dir = std::env::current_dir().ok()?;
-    for _ in 0..5 {
+    if let Ok(cwd) = std::env::current_dir() {
+        if let Some(root) = walk_up_for_repo_root(cwd) {
+            return Some(root);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            if let Some(root) = walk_up_for_repo_root(parent.to_path_buf()) {
+                return Some(root);
+            }
+        }
+    }
+    None
+}
+
+fn walk_up_for_repo_root(mut dir: PathBuf) -> Option<PathBuf> {
+    for _ in 0..6 {
         if dir.join("src").join("collector.py").is_file() {
             return Some(dir);
         }
