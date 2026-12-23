@@ -113,3 +113,34 @@ fn find_python(repo_root: &Path) -> String {
         "python3".to_string()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn new_collector_starts_stopped() {
+        let mut proc = CollectorProcess::new();
+        assert!(!proc.is_running());
+        assert_eq!(proc.pid(), None);
+        assert!(proc.last_error.is_none());
+    }
+
+    #[test]
+    fn find_python_prefers_local_venv_over_system() {
+        let tmp = std::env::temp_dir().join(format!("telemetry_py_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let fallback = find_python(&tmp);
+        assert!(fallback == "python" || fallback == "python3");
+
+        let venv_py = tmp.join(".venv").join("bin").join("python");
+        fs::create_dir_all(venv_py.parent().unwrap()).unwrap();
+        fs::write(&venv_py, b"").unwrap();
+        assert_eq!(find_python(&tmp), venv_py.to_string_lossy());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

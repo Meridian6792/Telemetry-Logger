@@ -1,3 +1,4 @@
+import platform
 import sys
 import tempfile
 import unittest
@@ -127,6 +128,92 @@ class TestPrioritySelection(unittest.TestCase):
     def test_none_mode_disables_gpu(self) -> None:
         self.assertIsNone(gm.create_gpu_monitor("none"))
 
+    def test_breaks_ties_by_larger_vram(self) -> None:
+        closed: list[str] = []
+        small = self._cand("nvidia", "nvml", "RTX 4060", True, 8192, 30, closed)
+        large = self._cand("nvidia", "nvml", "RTX 4090", True, 24576, 30, closed)
+
+        with (
+            patch.object(gm, "_discover_nvml", return_value=([small, large], None)),
+            patch.object(gm, "_discover_amdsmi", return_value=([], None)),
+            patch.object(gm, "_discover_amd_adl", return_value=([], None)),
+            patch.object(gm, "_discover_amd_sysfs", return_value=[]),
+            patch.object(gm, "_discover_lhm", return_value=([], None)),
+        ):
+            mon = gm.create_gpu_monitor("auto")
+
+        self.assertIsNotNone(mon)
+        assert mon is not None
+        self.assertEqual(mon.name, "RTX 4090")
+
+
+class TestNvmlAndAmdSmiMonitors(unittest.TestCase):
+    def test_nvml_monitor_reads_metrics_and_handles_errors(self) -> None:
+        closed: list[str] = []
+
+        class FakePynvml:
+            NVML_TEMPERATURE_GPU = 0
+
+            def nvmlDeviceGetTemperature(self, _h, _t):
+                return 62
+
+            def nvmlDeviceGetUtilizationRates(self, _h):
+                return SimpleNamespace(gpu=45)
+
+            def nvmlDeviceGetMemoryInfo(self, _h):
+                return SimpleNamespace(used=3072 * 1024 * 1024)
+
+            def nvmlShutdown(self):
+                closed.append("shutdown")
+
+        mon = gm.NvmlGpuMonitor(FakePynvml(), "h0", "RTX 4070", True)
+        self.assertEqual(
+            mon.read_metrics(),
+            {"temp_c": 62, "util_pct": 45, "vram_used_mb": 3072},
+        )
+        mon.close()
+        self.assertEqual(closed, ["shutdown"])
+
+        class FailingPynvml:
+            NVML_TEMPERATURE_GPU = 0
+
+            def nvmlDeviceGetTemperature(self, _h, _t):
+                raise RuntimeError("driver error")
+
+        failing = gm.NvmlGpuMonitor(FailingPynvml(), "h0", "RTX 4070", True)
+        self.assertEqual(failing.read_metrics(), gm.EMPTY_GPU_METRICS)
+
+    def test_amdsmi_monitor_converts_millidegrees_and_isolates_failures(self) -> None:
+        class FakeAmdSmi:
+            class AmdSmiTemperatureType:
+                EDGE = 0
+
+            class AmdSmiTemperatureMetric:
+                CURRENT = 0
+
+            def amdsmi_get_temp_metric(self, _h, _t, _m):
+                return 64000
+
+            def amdsmi_get_gpu_activity(self, _h):
+                raise RuntimeError("unsupported")
+
+            def amdsmi_get_gpu_vram_usage(self, _h):
+                return {"vram_used": 2048}
+
+            def amdsmi_shut_down(self):
+                pass
+
+        mon = gm.AmdSmiGpuMonitor(FakeAmdSmi(), "h0", "RX 7900 XT", True)
+        self.assertEqual(
+            mon.read_metrics(),
+            {"temp_c": 64, "util_pct": None, "vram_used_mb": 2048},
+        )
+
+    def test_parse_pci_location_id(self) -> None:
+        self.assertEqual(gm._parse_pci_location_id("0000:03:00.0"), (0x03 << 8))
+        self.assertEqual(gm._parse_pci_location_id("0000:c4:01.2"), (0xC4 << 8) | (1 << 3) | 2)
+        self.assertIsNone(gm._parse_pci_location_id("invalid-bdf"))
+
 
 class TestSysfsReader(unittest.TestCase):
     def test_amd_sysfs_reads_temp_util_vram_and_igpu_flag(self) -> None:
@@ -237,6 +324,7 @@ class TestAdlBackend(unittest.TestCase):
         self.assertIn(1002, gm._AMD_VENDOR_IDS)
         self.assertIn(0x1002, gm._AMD_VENDOR_IDS)
 
+    @unittest.skipUnless(platform.system() == "Windows", "Windows-only WINFUNCTYPE callback")
     def test_adl_malloc_callback_is_cached(self) -> None:
         cb1 = gm._get_adl_malloc_callback()
         cb2 = gm._get_adl_malloc_callback()

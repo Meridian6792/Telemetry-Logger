@@ -7,7 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from src.collector import collect_sample
+import psutil
+
+from src.collector import collect_sample, get_top_process, read_gpu_metrics
 from src.db import connect_db, format_timestamp, insert_event, insert_sample
 
 
@@ -165,6 +167,71 @@ class TestSqliteStorage(unittest.TestCase):
             self.assertEqual(count, 1)
         finally:
             conn.close()
+
+    def test_insert_sample_accepts_iso_string_and_pre_serialized_extra(self) -> None:
+        conn = connect_db(":memory:")
+        try:
+            insert_sample(
+                conn,
+                {
+                    "recorded_at": "2026-12-23T01:02:03.456Z",
+                    "cpu_pct": 5.5,
+                    "ram_used_mb": 2048,
+                    "extra": '{"source":"manual"}',
+                },
+            )
+            row = conn.execute(
+                "SELECT recorded_at, extra FROM telemetry_samples"
+            ).fetchone()
+            self.assertEqual(row[0], "2026-12-23T01:02:03.456Z")
+            self.assertEqual(json.loads(row[1]), {"source": "manual"})
+        finally:
+            conn.close()
+
+
+class TestCollectorHelpers(unittest.TestCase):
+    def test_get_top_process_picks_highest_rss_and_skips_errors(self) -> None:
+        class BrokenProc:
+            @property
+            def info(self):
+                raise psutil.AccessDenied(pid=99)
+
+        procs = [
+            SimpleNamespace(info={"name": "idle", "memory_info": None}),
+            BrokenProc(),
+            SimpleNamespace(info={"name": "small.exe", "memory_info": SimpleNamespace(rss=500)}),
+            SimpleNamespace(info={"name": "big.exe", "memory_info": SimpleNamespace(rss=5000)}),
+            SimpleNamespace(info={"name": "mid.exe", "memory_info": SimpleNamespace(rss=1200)}),
+        ]
+        with patch("src.collector.psutil.process_iter", return_value=procs):
+            self.assertEqual(get_top_process(), "big.exe")
+
+    def test_get_top_process_returns_none_when_empty(self) -> None:
+        with patch("src.collector.psutil.process_iter", return_value=[]):
+            self.assertIsNone(get_top_process())
+
+    def test_read_gpu_metrics_returns_fresh_empty_copy_when_none(self) -> None:
+        m1 = read_gpu_metrics(None)
+        m1["temp_c"] = 99
+        m2 = read_gpu_metrics(None)
+        self.assertEqual(m2, {"temp_c": None, "util_pct": None, "vram_used_mb": None})
+
+    def test_collect_sample_clamps_negative_network_deltas(self) -> None:
+        prev_net = SimpleNamespace(bytes_recv=5000, bytes_sent=4000)
+        curr_net = SimpleNamespace(bytes_recv=1000, bytes_sent=500)
+        with (
+            patch("src.collector.psutil.net_io_counters", return_value=curr_net),
+            patch("src.collector.psutil.cpu_percent", return_value=15.0),
+            patch(
+                "src.collector.psutil.virtual_memory",
+                return_value=SimpleNamespace(used=2048 * 1024 * 1024),
+            ),
+            patch("src.collector.get_top_process", return_value="app.exe"),
+        ):
+            sample, _ = collect_sample(prev_net, elapsed=10.0, gpu_monitor=None)
+
+        self.assertEqual(sample["net_down_kbps"], 0)
+        self.assertEqual(sample["net_up_kbps"], 0)
 
 
 if __name__ == "__main__":

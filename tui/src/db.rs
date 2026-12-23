@@ -207,3 +207,80 @@ fn parse_timestamp(raw: &str) -> DateTime<Utc> {
         .map(|dt| dt.with_timezone(&Utc))
         .unwrap_or_else(|_| Utc::now())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Timelike;
+
+    #[test]
+    fn parse_timestamp_handles_utc_and_offset() {
+        let utc = parse_timestamp("2026-12-23T10:15:30.250Z");
+        assert_eq!(utc.hour(), 10);
+        assert_eq!(utc.minute(), 15);
+        assert_eq!(utc.second(), 30);
+
+        let offset = parse_timestamp("2026-12-23T17:15:30.000+07:00");
+        assert_eq!(offset.hour(), 10);
+        assert_eq!(offset.minute(), 15);
+    }
+
+    #[test]
+    fn fetch_creates_schema_and_returns_chronological_samples_and_newest_events() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "telemetry_tui_test_{}_{}",
+            std::process::id(),
+            Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        let db_path = tmp_dir.join("telemetry.db");
+
+        let mut client = DbClient::new(db_path.clone());
+        let initial = client.fetch(10, 10);
+        assert!(initial.connected);
+        assert!(initial.error.is_none());
+        assert!(initial.samples.is_empty());
+        assert!(initial.events.is_empty());
+
+        let conn = Connection::open(&db_path).expect("reopen test db");
+        conn.execute(
+            "INSERT INTO telemetry_samples (recorded_at, cpu_pct, ram_used_mb, gpu_temp_c, gpu_util_pct, vram_used_mb, net_down_kbps, net_up_kbps, top_process)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params!["2026-12-23T10:00:00.000Z", 15.0_f64, 4096_i32, 55_i16, 20_i16, 1024_i32, 100_i32, 50_i32, "a.exe"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO telemetry_samples (recorded_at, cpu_pct, ram_used_mb, gpu_temp_c, gpu_util_pct, vram_used_mb, net_down_kbps, net_up_kbps, top_process)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params!["2026-12-23T10:00:10.000Z", 45.5_f64, 6144_i32, 72_i16, 80_i16, 3072_i32, 250_i32, 80_i32, "b.exe"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO system_events (occurred_at, event_type, severity, message)
+             VALUES (?1, ?2, ?3, ?4)",
+            params!["2026-12-23T10:00:05.000Z", "temp_spike", "warning", "older"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO system_events (occurred_at, event_type, severity, message)
+             VALUES (?1, ?2, ?3, ?4)",
+            params!["2026-12-23T10:00:15.000Z", "temp_spike", "critical", "newer"],
+        )
+        .unwrap();
+        drop(conn);
+
+        let data = client.fetch(10, 10);
+        assert!(data.connected);
+        assert_eq!(data.samples.len(), 2);
+        // Samples are returned oldest -> newest for sparklines
+        assert_eq!(data.samples[0].top_process.as_deref(), Some("a.exe"));
+        assert_eq!(data.samples[1].top_process.as_deref(), Some("b.exe"));
+
+        assert_eq!(data.events.len(), 2);
+        // Events are returned newest -> oldest
+        assert_eq!(data.events[0].message.as_deref(), Some("newer"));
+        assert_eq!(data.events[1].message.as_deref(), Some("older"));
+
+        drop(client);
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+}
