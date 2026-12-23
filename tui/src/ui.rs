@@ -310,3 +310,65 @@ fn usage_color(pct: u16) -> Color {
         Color::Green
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::SystemEvent;
+    use chrono::Utc;
+    use ratatui::{backend::TestBackend, Terminal};
+
+    #[test]
+    fn usage_color_thresholds() {
+        assert_eq!(usage_color(0), Color::Green);
+        assert_eq!(usage_color(64), Color::Green);
+        assert_eq!(usage_color(65), Color::Yellow);
+        assert_eq!(usage_color(84), Color::Yellow);
+        assert_eq!(usage_color(85), Color::Red);
+        assert_eq!(usage_color(100), Color::Red);
+    }
+
+    #[test]
+    fn render_handles_empty_and_populated_dashboards() {
+        let backend = TestBackend::new(120, 35);
+        let mut terminal = Terminal::new(backend).unwrap();
+
+        let empty_data = DashboardData::default();
+        let mut state = UiState {
+            events_state: TableState::default(),
+            collector_pid: None,
+            collector_error: None,
+            last_refresh_label: "12:00:00".to_string(),
+        };
+        terminal
+            .draw(|frame| render(frame, &empty_data, &mut state))
+            .unwrap();
+
+        let populated = DashboardData {
+            samples: vec![TelemetrySample {
+                recorded_at: Utc::now(),
+                cpu_pct: 42.5,
+                ram_used_mb: 8192,
+                gpu_temp_c: Some(82),
+                gpu_util_pct: Some(90),
+                vram_used_mb: Some(4096),
+                net_down_kbps: Some(1500),
+                net_up_kbps: Some(250),
+                top_process: Some("game.exe".to_string()),
+            }],
+            events: vec![SystemEvent {
+                occurred_at: Utc::now(),
+                event_type: "temp_spike".to_string(),
+                severity: "warning".to_string(),
+                message: Some("GPU temperature reached: 82°C".to_string()),
+            }],
+            connected: true,
+            error: None,
+        };
+        state.collector_pid = Some(1234);
+        state.events_state.select(Some(0));
+        terminal
+            .draw(|frame| render(frame, &populated, &mut state))
+            .unwrap();
+    }
+}

@@ -120,3 +120,25 @@ fn move_selection(table_state: &mut TableState, len: usize, delta: isize) {
     let next = (current + delta).rem_euclid(len as isize) as usize;
     table_state.select(Some(next));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn move_selection_handles_empty_and_wraparound() {
+        let mut state = TableState::default();
+        move_selection(&mut state, 0, 1);
+        assert_eq!(state.selected(), None);
+
+        state.select(Some(0));
+        move_selection(&mut state, 3, -1);
+        assert_eq!(state.selected(), Some(2));
+
+        move_selection(&mut state, 3, 1);
+        assert_eq!(state.selected(), Some(0));
+
+        move_selection(&mut state, 3, 1);
+        assert_eq!(state.selected(), Some(1));
+    }
+}
