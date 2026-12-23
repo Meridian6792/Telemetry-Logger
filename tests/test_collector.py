@@ -1,4 +1,5 @@
 import json
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -7,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from src.collector import collect_sample
+from src.collector import acquire_pid_file, collect_sample, release_pid_file, resolve_pid_file
 from src.db import connect_db, format_timestamp, insert_event, insert_sample
 
 
@@ -165,6 +166,35 @@ class TestSqliteStorage(unittest.TestCase):
             self.assertEqual(count, 1)
         finally:
             conn.close()
+
+
+class TestCollectorLifecycle(unittest.TestCase):
+    def test_pid_file_acquire_and_release(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pid_file = Path(tmpdir) / "collector.pid"
+            self.assertIsNone(acquire_pid_file(pid_file))
+            self.assertEqual(int(pid_file.read_text(encoding="utf-8").strip()), os.getpid())
+
+            release_pid_file(pid_file)
+            self.assertFalse(pid_file.exists())
+
+    def test_pid_file_detects_live_conflict_and_cleans_stale(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            pid_file = Path(tmpdir) / "collector.pid"
+            pid_file.write_text("999999\n", encoding="utf-8")
+
+            with patch("src.collector._is_collector_pid_alive", return_value=True):
+                self.assertEqual(acquire_pid_file(pid_file), 999999)
+
+            with patch("src.collector._is_collector_pid_alive", return_value=False):
+                self.assertIsNone(acquire_pid_file(pid_file))
+                self.assertEqual(int(pid_file.read_text(encoding="utf-8").strip()), os.getpid())
+
+    def test_resolve_pid_file_uses_db_dir_and_memory_returns_none(self) -> None:
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("COLLECTOR_PID_FILE", None)
+            self.assertIsNone(resolve_pid_file(":memory:"))
+            self.assertEqual(resolve_pid_file(Path("data/telemetry.db")), Path("data/collector.pid"))
 
 
 if __name__ == "__main__":

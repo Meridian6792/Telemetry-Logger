@@ -85,6 +85,10 @@ impl DbClient {
         }
     }
 
+    pub fn db_path(&self) -> &std::path::Path {
+        &self.db_path
+    }
+
     pub fn from_env() -> Self {
         let raw = std::env::var("DB_PATH").unwrap_or_else(|_| DEFAULT_DB_PATH.to_string());
         let path = PathBuf::from(raw);
