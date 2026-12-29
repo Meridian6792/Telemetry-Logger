@@ -67,4 +67,6 @@ Press `c` inside the TUI to start/stop the collector, `r` to refresh immediately
 | `GPU_TEMP_ALERT_C` | `80` | GPU temperature (°C) threshold for logging a `temp_spike` warning |
 | `ALERT_COOLDOWN_SEC` | `300` | Minimum seconds between consecutive GPU temperature alerts |
 | `GPU_BACKEND` | `auto` | GPU selection mode: `auto` (dGPU > iGPU), `nvidia`, `amd`, or `none` |
+| `LOG_LEVEL` | `INFO` | Logging verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) |
+| `LOG_FILE` | *(unset)* | Optional log file path for collector logs |
 | `LHM_DLL_PATH` | *(unset)* | Optional path to `LibreHardwareMonitorLib.dll` for AMD GPUs on Windows |
